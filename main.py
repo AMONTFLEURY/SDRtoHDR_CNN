@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 import Trainer
 
 
-# the first step for a u net
+# the each step for a u net
 class DoubleConvolutionLayer(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size =3, stride=1, padding=1):
         super(DoubleConvolutionLayer, self).__init__()
@@ -20,13 +20,10 @@ class DoubleConvolutionLayer(nn.Module):
             nn.Conv2d(in_channels, out_channels, kernel_size, stride, padding, bias=False),
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),
-            # Convolution 2
-            nn.Conv2d(in_channels, out_channels, kernel_size, stride, padding, bias=False),
+            # Convolution 2/ changed to "out_channels, out_channels"
+            nn.Conv2d(out_channels, out_channels, kernel_size, stride, padding, bias=False),
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),
-            # nn.Conv2d(in_channels, out_channels, kernel_size, stride, padding, bias=False),
-            # nn.BatchNorm2d(out_channels),
-            # nn.ReLU(inplace=True),
         )
     def forward(self, x):
         return self.conv1(x)
@@ -110,9 +107,8 @@ print(average(sdr_tensor[1][0]), average(hdr_tensor[1][0]))
 
 dataset = Trainer.HDRI_Degradation(folder_path, patch_size=512)
 sdr_tensor, hdr_tensor = dataset[5]
-# DoubleConvolutionLayer(in_channels=, out_channels=, kernel_size=3, padding=1, stride=1)
 
-train_loader = DataLoader(dataset, batch_size=16, shuffle=False, num_workers=0, pin_memory=False)
+train_loader = DataLoader(dataset, batch_size=8, shuffle=True, num_workers=0, pin_memory=False)
 # Adjust batch size based on VRAM (512x512 patches use ~4x memory of 256x256)
 # Adjust workers based on your CPU
 print("Total samples:", len(dataset))
@@ -120,33 +116,46 @@ print("Batch size:", train_loader.batch_size)
 print("Batches per epoch (len(train_loader)):", len(train_loader))
 print(device)
 
+
+
+
 def train_SDR2HDR_model(loaded_dataset, epochs= 30):
     # one epochs is one pass through of the dataset
     model = UNet().to(device)
     criterion = nn.L1Loss()
-    # optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 
     print("\nTraining...")
     for epoch in range(epochs):
         model.train()
         total_loss = 0.0
-
-        for sdr_set ,hdr_set in loaded_dataset:
+        for sdr_set, hdr_set in loaded_dataset:
             sdr_set = sdr_set.to(device)
             hdr_set = hdr_set.to(device)
+            print(sdr_set.shape, hdr_set.shape)
 
-
+            # Always call function below it clears the gradient from last batch
+            # Gradients determine the weight used in each epoch
+            optimizer.zero_grad()
             # predicts what an hdr image from the SDR image
             predicted_hdri = model(sdr_set)
+            print("predict shape: ",predicted_hdri.shape)
             # finds the loss/ inaccuracy from ground truth
+            if predicted_hdri.shape[-2:] != hdr_set.shape[-2:]:
+                predicted_hdri = predicted_hdri[..., : hdr_set.shape[-2], : hdr_set.shape[-1]]
             loss = criterion(predicted_hdri, hdr_set)
+            # loss = criterion(predicted_hdri, hdr_set)
+            # RuntimeError: The size of tensor a (516) must match the size of tensor b (512) at non-singleton dimension 3
+            # the predicted shape is coming back as 516x516, HDR_set is 512x512
             loss.backward()
             optimizer.step()
-
+            print("loss: ", loss.item())
             total_loss+= loss.item()
         avg_loss = total_loss/len(loaded_dataset)
-        print(f"Epoch [{epoch:02d}/{epochs:02d}] - L1 Loss: {avg_loss:.6f}")
-train_SDR2HDR_model(train_loader, epochs=30)
+        print(f"Epoch [{epoch}/{epochs}] - L1 Loss: {avg_loss:.6f}")
+    return model
+the_model = train_SDR2HDR_model(train_loader, epochs=30)
+torch.save(the_model.state_dict(), "sdr2hdr_unet_model.pth")
 
 
 
